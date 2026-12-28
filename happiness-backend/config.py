@@ -45,7 +45,7 @@ class Config:
     BOIS_WEBHOOK_URL = os.environ.get("BOIS_WEBHOOK_URL")
 
     WRAPPED_DATA_URL = os.environ.get("WRAPPED_DATA_URL")
-    WRAPPED_YEAR = 2025
+    WRAPPED_YEAR = 2026
 
     # MCP OAuth
     OAUTH_BASE_URL = os.environ.get("OAUTH_BASE_URL", "http://localhost:5001")

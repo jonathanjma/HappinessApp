@@ -1,10 +1,10 @@
 # Happiness App Backend
 
-The Happiness App backend is built using Python, Flask, and SQLAlchemy.
+The Happiness App backend is built using Python, Flask, and SQLAlchemy. To  run, make sure the environmental variables are set correctly, install the requirements, and run `uvicorn happiness_backend:app`. Python 3.12+ is required.
 
 ## API Modules
 
-Below is a high level overview of the Happiness App API. For more information, access the interactive API playground [here](https://happiness-app-backend.herokuapp.com/docs).
+Below is a high level overview of the Happiness App API. For more information, access the interactive API playground [here](https://api.happinessapp.me).
 
 ### User
 
