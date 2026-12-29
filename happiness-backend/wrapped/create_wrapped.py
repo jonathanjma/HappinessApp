@@ -25,15 +25,24 @@ most down bad entry summary
 """
 
 import json
-import re
-import psycopg2
+import os
 from datetime import date, datetime, timedelta
 
-from wrapped_db import db_config, gemini_api_key
-
+import psycopg2
+from dotenv import load_dotenv
 from google import genai
+from google.genai import types
+from pydantic import BaseModel
 
 from gemini_prompts import (
+    DaySummaries,
+    HappyThemes,
+    LargestSwing,
+    MonthSummaries,
+    SadThemes,
+    ScoreBands,
+    WeekSummaries,
+    YearlyAnalysis,
     build_day_summaries_prompt,
     build_largest_swing_prompt,
     build_month_summaries_prompt,
@@ -71,45 +80,42 @@ def _fetch_entries_in_range(
     return "\n\n".join([entry[1] for entry in cursor.fetchall()])
 
 
-def _extract_first_json_object(text: str) -> dict:
-    """
-    Best-effort extraction of the first JSON object in a response.
-    Gemini can occasionally wrap JSON in prose or code fences.
-    """
-    text = text.strip()
-    # Strip code fences if present.
-    if text.startswith("```"):
-        text = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-        text = text.strip()
-
-    # Fast path.
-    if text.startswith("{") and text.endswith("}"):
-        return json.loads(text)
-
-    # Best-effort: find first {...} block.
-    match = re.search(r"\{[\s\S]*\}", text)
-    if not match:
-        raise ValueError("No JSON object found in Gemini response.")
-    return json.loads(match.group(0))
-
-
-def run_gemini_json(name: str, prompt: str) -> dict:
+def run_gemini_json(schema: type[BaseModel], prompt: str) -> dict:
     print(
-        f'executing Gemini analysis for {name} at {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}...')
-    try:
-        client = genai.Client(api_key=gemini_api_key)
-        response = client.models.generate_content(
-            model="gemini-3-flash-preview",
-            contents=prompt,
-        )
-        # save response to file
-        with open('gemini_response.txt', 'a') as f:
-            f.write(response.text)
-            f.write("\n")
-        return _extract_first_json_object(response.text)
-    except Exception as e:
-        return {"error": "gemini_call_failed", "details": str(e)}
+        f'executing Gemini analysis for {schema.__name__} at {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}...')
+    client = genai.Client(
+        vertexai=True,
+        project="gen-lang-client-0217122518"
+    )
+    response = client.models.generate_content(
+        model="gemini-4-hydrogen",
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=schema,
+        ),
+    )
+    if not isinstance(response.parsed, schema):
+        raise ValueError(f"Gemini returned no valid {schema.__name__} response")
+
+    with open('gemini_response.txt', 'a') as f:
+        f.write(response.parsed.model_dump_json() + "\n")
+    return response.parsed.model_dump(mode="json")
+
+
+def get_score_band_themes(entries_0_4: str, entries_8_10: str) -> dict:
+    themes = {"theme_0_4": [], "theme_8_10": []}
+    sad = entries_0_4.strip()
+    happy = entries_8_10.strip()
+    if not sad and not happy:
+        return themes
+
+    if sad and happy:
+        schema = ScoreBands
+    else:
+        schema = SadThemes if sad else HappyThemes
+    themes.update(run_gemini_json(schema, build_score_bands_prompt(sad, happy)))
+    return themes
 
 
 def execute_queries(cursor: psycopg2._psycopg.cursor, user_id, entry_count, pct, username):
@@ -316,33 +322,36 @@ def execute_queries(cursor: psycopg2._psycopg.cursor, user_id, entry_count, pct,
     print('executing Gemini analysis...')
 
     results.update({
-        "yearly": run_gemini_json('yearly', build_yearly_prompt(all_entries)),
-        "score_bands": run_gemini_json('score_bands', build_score_bands_prompt(entries_0_4, entries_8_10))
+        "yearly": run_gemini_json(YearlyAnalysis, build_yearly_prompt(all_entries)),
+        "score_bands": get_score_band_themes(entries_0_4, entries_8_10)
     })
 
     day_summaries = run_gemini_json(
-        'day_summaries', build_day_summaries_prompt(max_score_comment, min_score_comment))
+        DaySummaries, build_day_summaries_prompt(max_score_comment, min_score_comment))
     results['min_score']['ai_summary'] = day_summaries['lowest_day_summary']
     results['max_score']['ai_summary'] = day_summaries['highest_day_summary']
 
-    week_summaries = run_gemini_json('week_summaries', build_week_summaries_prompt(
+    week_summaries = run_gemini_json(WeekSummaries, build_week_summaries_prompt(
         highest_week_entries, lowest_week_entries))
     results['week_highest']['ai_summary'] = week_summaries['highest_week_summary']
     results['week_lowest']['ai_summary'] = week_summaries['lowest_week_summary']
 
-    month_summaries = run_gemini_json('month_summaries', build_month_summaries_prompt(
+    month_summaries = run_gemini_json(MonthSummaries, build_month_summaries_prompt(
         highest_month_entries, lowest_month_entries))
     results['month_highest']['ai_summary'] = month_summaries['highest_month_summary']
     results['month_lowest']['ai_summary'] = month_summaries['lowest_month_summary']
 
     results['largest_diff']['ai_summary'] = run_gemini_json(
-        'largest_swing_summary', build_largest_swing_prompt(largest_diff_comment))['largest_swing_summary']
+        LargestSwing, build_largest_swing_prompt(largest_diff_comment))['largest_swing_summary']
 
     all_results[user_id] = results
 
 
-# db_config is a dictionary with the keys: dbname, user, password, host, and port
-conn = psycopg2.connect(**db_config)
+load_dotenv()
+database_url = os.getenv("DATABASE_URL")
+if not database_url:
+    raise RuntimeError("Set DATABASE_URL in .env or the environment")
+conn = psycopg2.connect(database_url)
 cursor = conn.cursor()
 
 cursor.execute('''SELECT id, "user".username FROM "user"''')
@@ -360,8 +369,7 @@ active_users = cursor.fetchall()
 for i, (user_id, entry_count) in enumerate(active_users):
     if entry_count > 20:
         print('processing ' + users_dict[user_id])
-        execute_queries(cursor, user_id, entry_count, (i+1) /
-                        len(active_users), users_dict[user_id])
+        execute_queries(cursor, user_id, entry_count, (i+1) / len(active_users), users_dict[user_id])
 
 with open(f'wrapped_data_{current_year}.json', 'w') as f:
     json.dump(all_results, f)
